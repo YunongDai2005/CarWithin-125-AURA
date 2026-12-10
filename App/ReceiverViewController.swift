@@ -643,7 +643,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     }
 
     func handleProjectionURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "carwithin",
+        guard url.scheme?.lowercased() == "carwithin-aura125",
               url.path.isEmpty, url.query == nil, url.fragment == nil,
               url.user == nil, url.password == nil, url.port == nil else { return }
         switch url.host?.lowercased() {
@@ -1192,6 +1192,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         handlebarBluetooth.onLog = { [weak self] message in self?.log(message) }
+        handlebarBluetooth.onAura125SelectionChanged = { [weak self] in
+            DispatchQueue.main.async { self?.reloadVisibleSettings() }
+        }
         handlebarBluetooth.onControl = { [weak self] control in
             guard let self, self.running, self.outputMode != .zeehoAE6 else { return }
             self.log(CWL("蓝牙车把按键") + " → " + control.title)
@@ -4096,6 +4099,16 @@ extension ReceiverViewController {
         }
     }
 
+    private let aura125PreferenceKey = "aura125.selectionMode"
+    private let aura125SETPreferenceKey = "aura125.mediaSET"
+
+    private var allowsAura125SelectionMode: Bool {
+        outputMode == .cfmoto62 && importedVehicle == nil
+    }
+    private var aura125SelectionEnabled: Bool {
+        allowsAura125SelectionMode && UserDefaults.standard.bool(forKey: aura125PreferenceKey)
+    }
+
     private func refreshHandlebarBluetooth() {
         guard running, modeControl.selectedSegmentIndex == 1, outputMode != .zeehoAE6 else {
             handlebarBluetooth.stop(); return
@@ -4104,13 +4117,38 @@ extension ReceiverViewController {
             volume: UserDefaults.standard.bool(forKey: handlebarPreference("volume")),
             actions: handlebarActions,
             restoreVolume: UserDefaults.standard.object(forKey: handlebarPreference("restoreVolume")) as? Bool ?? true,
-            host: view)
+            host: view,
+            aura125Enabled: aura125SelectionEnabled,
+            aura125SETEnabled: aura125SelectionEnabled && UserDefaults.standard.bool(forKey: aura125SETPreferenceKey))
     }
 
     private func handlebarPage() -> SettingsPageController {
         page(CWL("车把按键（实验）")) { [unowned self] in
             if outputMode == .zeehoAE6 {
                 return [SettingsSection(footer: CWL("当前档位使用极核仪表按键。上下键移动焦点，确认键选择，长按确认唤出 Siri。"), [])]
+            }
+            var aura125Sections: [SettingsSection] = []
+            if allowsAura125SelectionMode {
+                let enabled = savedSwitch(aura125PreferenceKey) { [weak self] _ in
+                    self?.refreshHandlebarBluetooth()
+                    self?.reloadVisibleSettings()
+                }
+                var rows: [SettingsRow] = [
+                    .control("125 AURA 选择模式（实验）", icon: ("dpad", .systemBlue), enabled)
+                ]
+                if aura125SelectionEnabled {
+                    let captureSET = savedSwitch(aura125SETPreferenceKey) { [weak self] _ in
+                        self?.refreshHandlebarBluetooth()
+                    }
+                    rows.append(.control("试用 SET 确认（可能暂停音乐）", icon: ("playpause", .systemOrange), captureSET))
+                    rows.append(.action(handlebarBluetooth.isAura125Selecting ? "退出选择模式" : "进入选择模式",
+                                        icon: ("hand.tap", .systemBlue)) { [weak self] in
+                        self?.handlebarBluetooth.toggleAura125Selection()
+                    })
+                }
+                aura125Sections.append(SettingsSection("125 AURA · 停车测试",
+                    footer: "保持仪表 Wi-Fi 与手机蓝牙音频。平时保留音量键原功能；连续按 ▲▼▲▼ 或点上面的按钮进入选择模式。▲/▼ 移动，双击▲确认、双击▼返回。可选 SET：单击确认、双击回主页、三击退出；30 秒无操作也退出。物理 BACK 仍由仪表处理。", rows))
+                if aura125SelectionEnabled { return aura125Sections }
             }
             let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in self?.refreshHandlebarBluetooth() }
             let restore = savedSwitch(handlebarPreference("restoreVolume"), defaultValue: true) { [weak self] _ in
@@ -4139,7 +4177,7 @@ extension ReceiverViewController {
             let slider = MPVolumeView()
             slider.showsRouteButton = false
             slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), [
+            var sections = aura125Sections + [SettingsSection(headUnitOutput.selectedTitle, footer: CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), [
                 .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume),
                 .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
                 .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)

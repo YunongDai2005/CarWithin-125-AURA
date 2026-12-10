@@ -1,4 +1,8 @@
-# CarWithin
+# CarWithin 125 AURA · 源码预览
+
+> 非官方实验分支，基于上游 iOS **v1.1.1**。本分支只改 iPhone 侧按键处理，不改车机或原有 6.2 寸投屏链路。**没有可安装的 IPA，125 实车按键尚未验证。** [专版说明、测试与回退](docs/aura125-preview.md)。
+
+下面保留上游文档；其下载链接指向上游，不含本分支改动。
 
 [English](README.en.md) · **简体中文**
 
@@ -10,7 +14,7 @@ CarWithin 在同一台 iPhone 上启动、显示和触控本机 CarPlay。你可
 
 ## 下载与安装
 
-**CarWithin 官方下载入口：** 请从本仓库的 GitHub Releases 下载。APK、IPA 和对应源码均以发布页附件为准。
+**CarWithin 官方下载入口：** 请从上游仓库的 GitHub Releases 下载。APK、IPA 和对应源码均以发布页附件为准。
 
 ### iPhone / iPad
 

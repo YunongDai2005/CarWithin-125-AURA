@@ -68,13 +68,31 @@ final class HandlebarBluetoothControl {
     private var actions: Actions = .navigation
     private var pendingVolumeTap: (id: UUID, up: Bool, work: DispatchWorkItem)?
 
-    func update(volume: Bool, actions: Actions, restoreVolume: Bool, host: UIView) {
+    private var aura125Enabled = false
+    private var aura125SETEnabled = false
+    private weak var aura125Host: UIView?
+    private var aura125 = Aura125GestureState()
+    private let aura125Media = Aura125MediaCapture()
+    private var aura125IdleWork: DispatchWorkItem?
+    private var aura125MediaWork: DispatchWorkItem?
+    var onAura125SelectionChanged: (() -> Void)?
+    var isAura125Selecting: Bool { aura125.selecting }
+
+    func update(volume: Bool, actions: Actions, restoreVolume: Bool, host: UIView,
+                aura125Enabled: Bool = false, aura125SETEnabled: Bool = false) {
+        if self.aura125Enabled != aura125Enabled || self.aura125SETEnabled != aura125SETEnabled {
+            stop()
+        }
+        self.aura125Enabled = aura125Enabled
+        self.aura125SETEnabled = aura125SETEnabled
+        aura125Host = aura125Enabled ? host : nil
+        let actions = aura125Enabled ? Actions.navigation : actions
         if self.actions != actions {
             pendingVolumeTap?.work.cancel()
             pendingVolumeTap = nil
             self.actions = actions
         }
-        guard volume else { stop(); return }
+        guard volume || aura125Enabled else { stop(); return }
         let outputs = audio.currentRoute.outputs
         let route = outputs.first { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP }
         if route == nil, siriProbe != nil {
@@ -113,10 +131,14 @@ final class HandlebarBluetoothControl {
                 }
             }
         }
-        guard restoreVolume else {
+        guard aura125Enabled ? aura125.selecting : restoreVolume else {
             clearVolumeRestore()
             return
         }
+        prepareVolumeRestore(host: host, moveAwayFromBoundary: !aura125Enabled)
+    }
+
+    private func prepareVolumeRestore(host: UIView, moveAwayFromBoundary: Bool) {
         if volumeView == nil {
             let view = MPVolumeView(frame: CGRect(x: -300, y: -300, width: 120, height: 30))
             view.showsRouteButton = false
@@ -127,7 +149,7 @@ final class HandlebarBluetoothControl {
         }
         if anchor == nil {
             let current = audio.outputVolume
-            anchor = interiorVolume(current)
+            anchor = moveAwayFromBoundary ? interiorVolume(current) : current
             if let anchor, anchor != current { restore(to: anchor) }
         }
     }
@@ -199,6 +221,7 @@ final class HandlebarBluetoothControl {
     }
 
     func stop() {
+        endAura125Selection()
         endSiriProbe()
         routeID = nil
         observationID = UUID()
@@ -233,8 +256,100 @@ final class HandlebarBluetoothControl {
             volumeWrite = nil
             return
         }
+        if aura125Enabled {
+            let time = ProcessInfo.processInfo.systemUptime
+            if aura125.selecting, aura125.expire(at: time) { endAura125Selection() }
+            switch aura125.volume(new > old ? .up : .down, at: time) {
+            case .originalVolume:
+                return
+            case .enter:
+                beginAura125Selection()
+            case .control:
+                if let anchor { restore(to: anchor) }
+                handleVolumeTap(up: new > old)
+                scheduleAura125IdleCheck()
+            }
+            return
+        }
         if let anchor { restore(to: anchor) }
         handleVolumeTap(up: new > old)
+    }
+
+    func toggleAura125Selection() {
+        if aura125.selecting { endAura125Selection() }
+        else { beginAura125Selection() }
+    }
+
+    private func beginAura125Selection() {
+        guard aura125Enabled, hasCurrentRoute, volumeObservation != nil, let host = aura125Host else {
+            onLog?("125 手把：先连接蓝牙音频并启动本机 CarPlay")
+            return
+        }
+        let current = audio.outputVolume
+        guard current > 0.01, current < 0.99 else {
+            onLog?("125 手把：请先把音量调离静音或最大，再进入选择模式")
+            return
+        }
+        aura125.begin(at: ProcessInfo.processInfo.systemUptime)
+        prepareVolumeRestore(host: host, moveAwayFromBoundary: false)
+        if aura125SETEnabled {
+            aura125Media.onPress = { [weak self] in self?.aura125MediaPressed() }
+            aura125Media.onInterrupted = { [weak self] in self?.endAura125Selection() }
+            if !aura125Media.start() {
+                onLog?("125 手把：系统未允许临时使用媒体控制，仍可双击▲确认")
+            }
+        }
+        onLog?("125 手把：选择模式已开启，30 秒无操作退出")
+        scheduleAura125IdleCheck()
+        onAura125SelectionChanged?()
+    }
+
+    private func scheduleAura125IdleCheck() {
+        aura125IdleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.endAura125Selection() }
+        aura125IdleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Aura125GestureState.idleTimeout, execute: work)
+    }
+
+    private func aura125MediaPressed() {
+        guard aura125Enabled, aura125SETEnabled, aura125.selecting, hasCurrentRoute else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let matured = aura125.commitMedia(at: now) { applyAura125MediaAction(matured) }
+        guard aura125.mediaPress(at: now) else { return }
+        scheduleAura125IdleCheck()
+        aura125MediaWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.hasCurrentRoute,
+                  let action = self.aura125.commitMedia(at: ProcessInfo.processInfo.systemUptime) else { return }
+            self.applyAura125MediaAction(action)
+        }
+        aura125MediaWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Aura125GestureState.clickWindow + 0.02, execute: work)
+    }
+
+    private func applyAura125MediaAction(_ action: Aura125GestureState.Action) {
+        switch action {
+        case .select: onControl?(.select)
+        case .home: onControl?(.home)
+        case .exit: endAura125Selection()
+        }
+    }
+
+    private func endAura125Selection() {
+        let wasSelecting = aura125.selecting || aura125IdleWork != nil
+        aura125.clear()
+        aura125IdleWork?.cancel()
+        aura125IdleWork = nil
+        aura125MediaWork?.cancel()
+        aura125MediaWork = nil
+        if wasSelecting {
+            pendingVolumeTap?.work.cancel()
+            pendingVolumeTap = nil
+            clearVolumeRestore()
+            aura125Media.stop()
+            onLog?("125 手把：已退出选择模式")
+            onAura125SelectionChanged?()
+        }
     }
 
     private func restore(to target: Float) {
@@ -290,7 +405,9 @@ final class HandlebarBluetoothControl {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.pendingVolumeTap?.id == id else { return }
             self.pendingVolumeTap = nil
-            if self.hasCurrentRoute, let single { self.onControl?(single) }
+            if self.hasCurrentRoute, (!self.aura125Enabled || self.aura125.selecting), let single {
+                self.onControl?(single)
+            }
         }
         pendingVolumeTap = (id, up, work)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)

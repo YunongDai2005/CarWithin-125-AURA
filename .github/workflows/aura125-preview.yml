@@ -1,0 +1,27 @@
+name: Aura 125 preview checks
+
+on:
+  push:
+    branches: [main, aura125]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-preview:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: bash Tools/test_aura125.sh
+      - run: python3 Tools/verify_legacy62.py
+      - name: Compile source without signing or accessory identity
+        run: |
+          python3 Tools/generate_project.py
+          xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
+            -configuration Release -sdk iphoneos -derivedDataPath build/aura125-ci \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
