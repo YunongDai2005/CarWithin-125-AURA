@@ -225,6 +225,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let cfmotoCardStatus = UILabel()
     private let cfmotoStatus = StatusLabel()
     private let cfmotoAddressField = UITextField()
+    private let aura125CanvasSwitch = UISwitch()
+    private let aura125CanvasKey = "aura125.followNegotiatedCanvas"
     private let instrumentAutoStartSwitch = UISwitch()
     private let connectionAutoStartSwitch = UISwitch()
     private var instrumentAutoStartTimer: Timer?
@@ -1859,6 +1861,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         if let profile = cfmotoProfile {
             config.cfmotoAddress = (cfmotoAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             config.cfmotoProfile = profile
+            config.followAura125Canvas = modeControl.selectedSegmentIndex == 1
+                && outputMode == .cfmoto62 && aura125CanvasSwitch.isOn
         }
         if let profile = eylinkProfile {
             config.eylinkAddress = (eylinkAddressField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2393,6 +2397,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
                 self.log("本机 CarPlay 启动计时：控制监听就绪，累计 \(elapsed) ms")
                 var live = config; live.port = port
+                if config.followAura125Canvas, let display = self.liveDisplay {
+                    live.width = display.width; live.height = display.height
+                }
                 self.controlBrowser.start()
                 self.sameDevice.start(configuration: live, identity: identity)
             }
@@ -2404,7 +2411,14 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                     self.ninebotVehicle?.retryNavigationForWiFiRecovery()
                 } : nil
             receiver.start(configuration: config, identity: identity, preferredViewer: primaryViewer,
-                           requestNinebotNavigation: requestNinebotNavigation)
+                           requestNinebotNavigation: requestNinebotNavigation,
+                           onAura125CanvasReady: { [weak self] width, height in
+                guard let self, self.running, self.localStartupID == startupID,
+                      let display = self.liveDisplay else { return }
+                self.liveDisplay = DisplayPlan(width: width, height: height, fps: display.fps,
+                                              codec: display.codec, iconWidthMM: display.iconWidthMM)
+                self.updateVideoAspect()
+            })
             beginVehicleProjection()
             watchStartupAddress(address)
             return
@@ -2827,6 +2841,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         zeehoAE4iBitrateControl.isEnabled = value
         zeehoAE4iEncodeProfileControl.isEnabled = value
         cfmotoAddressField.isEnabled = value
+        aura125CanvasSwitch.isEnabled = value
         eylinkAddressField.isEnabled = value
         ninebotAddressField.isEnabled = value
         ninebot43AddressField.isEnabled = value
@@ -3197,6 +3212,11 @@ extension ReceiverViewController {
         cfmotoAddressField.text = defaults.string(forKey: "cfmotoAddress") ?? "192.168.0.1"
         cfmotoAddressField.keyboardType = .decimalPad
         cfmotoAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
+        aura125CanvasSwitch.isOn = defaults.object(forKey: aura125CanvasKey) as? Bool ?? true
+        aura125CanvasSwitch.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            UserDefaults.standard.set(self.aura125CanvasSwitch.isOn, forKey: self.aura125CanvasKey)
+        }, for: .valueChanged)
         ninebotAddressField.text = defaults.string(forKey: "ninebotAddress") ?? "192.168.1.1"
         ninebotAddressField.keyboardType = .decimalPad
         ninebotAddressField.addTarget(self, action: #selector(saveHeadUnitOutput), for: .editingDidEnd)
@@ -3779,8 +3799,19 @@ extension ReceiverViewController {
             }
             if let cfmoto = cfmotoProfile {
                 let name = outputMode == .cfmoto5 ? CWL("春风 5 寸") : CWL("春风 6.2 寸")
+                let followsCanvas = outputMode == .cfmoto62 && modeControl.selectedSegmentIndex == 1
+                let preset = "\(cfmoto.encodeWidth)×\(cfmoto.encodeHeight) · H.264 · \(cfmoto.fps) FPS"
+                let screenSection: SettingsSection
+                if followsCanvas {
+                    screenSection = SettingsSection(name, footer: CWL("先从仪表确认投屏尺寸，再启动本机画面。8 秒内未取得有效尺寸时用备用尺寸，不会在播放中强制重启。开关在下次启动时生效。"), [
+                        .info(CWL("备用画布"), preset),
+                        .control(CWL("跟随仪表尺寸"), icon: ("arrow.up.left.and.arrow.down.right", .systemBlue), aura125CanvasSwitch)
+                    ])
+                } else {
+                    screenSection = SettingsSection(name, [.info(CWL("仪表画面"), preset)])
+                }
                 return [
-                    SettingsSection(name, [.info(CWL("仪表画面"), "\(cfmoto.width)×\(cfmoto.height) · H.264 · PXC(TCP) · \(cfmoto.fps) FPS")]),
+                    screenSection,
                     viewAreaSection(),
                     SettingsSection(CWL("图标"), [.control(CWL("CarPlay 图标大小"), icon: ("square.grid.2x2.fill", .systemPurple), iconSizeControl)])
                 ]

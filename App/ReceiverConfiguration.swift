@@ -40,6 +40,7 @@ struct ReceiverConfiguration {
     /// 留空表示自动取本机所在网段的网关（仪表热点一般是 .1）。
     var cfmotoAddress: String?
     var cfmotoProfile: CfmotoProfile?
+    var followAura125Canvas = false
     var motorcycleProfile: MotorcycleProfile?
     var motorcycleAddress: String?
     var eryaVideoPort: UInt16 = 11111

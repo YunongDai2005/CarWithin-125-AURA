@@ -87,6 +87,14 @@ final class NativeReceiver {
     private let cfmoto5 = CfmotoOutput(name: "cfmoto5")
     private let cfmoto62 = CfmotoOutput(name: "cfmoto62")
     var onCfmotoState: ((String) -> Void)?
+    // Receiver queue only; stopOnQueue clears the pending launch and the
+    // generation guard rejects callbacks from a stopped or superseded run.
+    private struct PendingAura125Canvas {
+        var startup: Aura125CanvasStartup
+        let launch: (Aura125CanvasStartup.Decision) -> Void
+    }
+    private var pendingAura125Canvas: PendingAura125Canvas?
+    private static let aura125CanvasWait: TimeInterval = 8
     private let eylink = EylinkOutput()
     var onEylinkState: ((String) -> Void)?
     private let tailing = TailingOutput()
@@ -168,7 +176,8 @@ final class NativeReceiver {
     }
 
     func start(configuration: ReceiverConfiguration, identity: AccessoryIdentity, advertise: Bool = true,
-               preferredViewer: UUID? = nil, requestNinebotNavigation: (() -> Void)? = nil) {
+               preferredViewer: UUID? = nil, requestNinebotNavigation: (() -> Void)? = nil,
+               onAura125CanvasReady: ((Int, Int) -> Void)? = nil) {
         let listening = onListening
         queue.async { [weak self] in
             guard let self else { return }
@@ -228,11 +237,23 @@ final class NativeReceiver {
                         requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: CWL("极核解码恢复")) })
                 }
             }
+            var waitsForAura125Canvas = false
             if let profile = configuration.cfmotoProfile,
                let target = configuration.cfmotoAddress.flatMap({ $0.isEmpty ? nil : $0 })
                    ?? PxcConnection.gateway(for: configuration.address) {
                 let run = self.generation
                 let output = profile == .sixInch ? self.cfmoto62 : self.cfmoto5
+                waitsForAura125Canvas = profile == .sixInch && configuration.followAura125Canvas
+                let reportCanvas: ((Int, Int) -> Void)?
+                if waitsForAura125Canvas {
+                    reportCanvas = { [weak self] width, height in
+                        self?.queue.async { [weak self] in
+                            self?.resolveAura125Canvas(.init(width: width, height: height), run: run)
+                        }
+                    }
+                } else {
+                    reportCanvas = nil
+                }
                 let phone = configuration.tailingPhoneInfo ?? TailingPhoneInfo(package: Bundle.main.bundleIdentifier ?? "CarWithin",
                     versionCode: Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0") ?? 0,
                     model: "iPhone", systemVersion: ProcessInfo.processInfo.operatingSystemVersionString,
@@ -242,7 +263,8 @@ final class NativeReceiver {
                              onLog: { [weak self] in self?.log($0) },
                              requestKeyframe: { [weak self] in self?.requestKeyFrame(reason: "春风解码恢复") },
                              onGiveUp: { [weak self] in self?.expireInstrumentRecovery(.cfmoto, run: run) },
-                             onReconnected: { [weak self] address in self?.watchVideoAfterReconnect(.cfmoto, address: address, run: run) })
+                             onReconnected: { [weak self] address in self?.watchVideoAfterReconnect(.cfmoto, address: address, run: run) },
+                             onNegotiatedCanvas: reportCanvas)
             }
             if let profile = configuration.motorcycleProfile {
                 let address = configuration.motorcycleAddress ?? ""
@@ -415,10 +437,59 @@ final class NativeReceiver {
                     self.log(CWL("原生 Opus 语音编解码器可用（16/24/48 kHz）"))
                 } catch { self.fail(CWL("无线音频编解码器不可用：{1}", [String(describing: error.localizedDescription)])); return }
             }
-            self.log(CWL("请求 {1}×{2} @ {3} FPS，{4}；音频{5}", [String(describing: configuration.width), String(describing: configuration.height), String(describing: configuration.maxFPS), String(describing: configuration.videoCodec.displayName), String(describing: configuration.audioEnabled ? CWL("已启用（PCM/AAC/Opus）") : CWL("已关闭"))]))
-            self.listen(configuration: configuration, identity: identity, port: configuration.port, onReady: listening)
+            if waitsForAura125Canvas {
+                let run = self.generation
+                let fallback = Aura125CanvasStartup.Size(width: configuration.width, height: configuration.height)
+                self.pendingAura125Canvas = .init(startup: .init(fallback: fallback)) { [weak self] decision in
+                    guard let self, self.generation == run else { return }
+                    let size: Aura125CanvasStartup.Size
+                    switch decision {
+                    case .matched(let negotiated):
+                        size = negotiated
+                        self.log("CarPlay 实际画布：\(size.description)（跟随春风仪表）")
+                    case .fallback(let preset):
+                        size = preset
+                        self.log("CarPlay 实际画布：\(size.description)（等待仪表尺寸超时，使用备用尺寸）")
+                    }
+                    var effective = configuration
+                    effective.width = size.width
+                    effective.height = size.height
+                    if let onAura125CanvasReady {
+                        DispatchQueue.main.async { onAura125CanvasReady(size.width, size.height) }
+                    }
+                    self.startNativeControl(configuration: effective, identity: identity, onReady: listening)
+                }
+                self.log("春风 6.2 寸：先等仪表协商尺寸，再启动本机 CarPlay")
+                self.queue.asyncAfter(deadline: .now() + Self.aura125CanvasWait) { [weak self] in
+                    self?.resolveAura125Canvas(nil, run: run)
+                }
+            } else {
+                self.startNativeControl(configuration: configuration, identity: identity, onReady: listening)
+            }
         }
     }
+
+    private func resolveAura125Canvas(_ reported: Aura125CanvasStartup.Size?, run: UUID) {
+        guard generation == run, var pending = pendingAura125Canvas else { return }
+        let decision: Aura125CanvasStartup.Decision?
+        if let reported {
+            decision = pending.startup.negotiate(reported)
+            if decision == nil { log("春风仪表上报 \(reported.description)，超出本机画布限制") }
+        } else {
+            decision = pending.startup.timeOut()
+        }
+        guard let decision else { return }
+        pendingAura125Canvas = nil
+        pending.launch(decision)
+    }
+
+    private func startNativeControl(configuration: ReceiverConfiguration, identity: AccessoryIdentity,
+                                    onReady: ((UInt16) -> Void)?) {
+        displaySize = (configuration.width, configuration.height)
+        log(CWL("请求 {1}×{2} @ {3} FPS，{4}；音频{5}", [String(describing: configuration.width), String(describing: configuration.height), String(describing: configuration.maxFPS), String(describing: configuration.videoCodec.displayName), String(describing: configuration.audioEnabled ? CWL("已启用（PCM/AAC/Opus）") : CWL("已关闭"))]))
+        listen(configuration: configuration, identity: identity, port: configuration.port, onReady: onReady)
+    }
+
     private func listen(configuration: ReceiverConfiguration, identity: AccessoryIdentity, port: UInt16?, onReady: ((UInt16) -> Void)?) {
         let generation = self.generation
         do {
@@ -648,6 +719,7 @@ final class NativeReceiver {
     }
     private func stopOnQueue() {
         zeehoConfirmHeld = false
+        pendingAura125Canvas = nil
         DispatchQueue.main.async { [weak self] in self?.discoveryService?.stop(); self?.discoveryService = nil }
         generation = UUID(); listener?.cancel(); listener = nil
         receivedBrowserVideo = false

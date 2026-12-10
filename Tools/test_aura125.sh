@@ -6,3 +6,5 @@ tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 swiftc -warnings-as-errors -module-cache-path "$tmp/cache" App/Aura125GestureState.swift Tools/Aura125GestureSmoke.swift -o "$tmp/aura125"
 "$tmp/aura125"
+swiftc -warnings-as-errors -module-cache-path "$tmp/cache" App/Aura125CanvasStartup.swift Tools/Aura125CanvasSmoke.swift -o "$tmp/aura125-canvas"
+"$tmp/aura125-canvas"

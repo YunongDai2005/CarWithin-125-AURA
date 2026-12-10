@@ -2,7 +2,7 @@ name: Aura 125 preview checks
 
 on:
   push:
-    branches: [main, aura125]
+    branches: [main, aura125, aura125-adaptive-canvas]
   pull_request:
   workflow_dispatch:
 
