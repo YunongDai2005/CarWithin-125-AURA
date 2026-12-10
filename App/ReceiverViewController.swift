@@ -227,6 +227,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let cfmotoAddressField = UITextField()
     private let aura125CanvasSwitch = UISwitch()
     private let aura125CanvasKey = "aura125.followNegotiatedCanvas"
+    private var aura125VideoReady = false
     private let instrumentAutoStartSwitch = UISwitch()
     private let connectionAutoStartSwitch = UISwitch()
     private var instrumentAutoStartTimer: Timer?
@@ -2354,7 +2355,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 ssid: ssidField.text ?? "", password: password, wifiChannel: channel, audioEnabled: soundOutput != .phone || audioRequiredForInstrument,
                 videoOutputPort: outputPort, secureVideoOutputPort: httpsPort,
                 deviceID: ReceiverConfiguration.persistentDeviceID())
+            aura125VideoReady = false
             if !restartingAutomatically {
+                handlebarBluetooth.resetAura125AutoEntry()
                 autoRestarts = 0; lightLevel = 0; reportedScreen = nil; primaryViewer = nil
                 browserBackgroundRecovery = .ready
                 instrumentSourceRecovery = nil
@@ -2390,6 +2393,8 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
                 let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupAt) * 1000)
                 self.log("本机 CarPlay 启动计时：收到首个视频关键帧，累计 \(elapsed) ms")
                 self.sameDevice.didReceiveVideo()
+                self.aura125VideoReady = true
+                self.refreshHandlebarBluetooth()
                 self.updateProjectionActivity("video")
             }
             receiver.onListening = { [weak self] port in
@@ -2601,6 +2606,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private func stop(keepVehicleNavigation: Bool = false, preservingBackgroundAudio: Bool = false,
                       preservingProjectionActivity: Bool = false, allowInstrumentAutoRestart: Bool = false) {
         if !preservingProjectionActivity { endProjectionActivity() }
+        aura125VideoReady = false
         handlebarBluetooth.stop()
         if !keepVehicleNavigation { stopVehicleProjection() }
         instrumentAutoStartGeneration = UUID()
@@ -4132,12 +4138,18 @@ extension ReceiverViewController {
 
     private var aura125PreferenceKey: String { "aura125.selectionMode" }
     private var aura125SETPreferenceKey: String { "aura125.mediaSET" }
+    private var aura125AutoEntryKey: String { "aura125.autoEnterSelection" }
+
+    private var aura125AutoEntryEnabled: Bool {
+        UserDefaults.standard.object(forKey: aura125AutoEntryKey) as? Bool ?? true
+    }
 
     private var allowsAura125SelectionMode: Bool {
         outputMode == .cfmoto62 && importedVehicle == nil
     }
     private var aura125SelectionEnabled: Bool {
-        allowsAura125SelectionMode && UserDefaults.standard.bool(forKey: aura125PreferenceKey)
+        allowsAura125SelectionMode
+            && (UserDefaults.standard.object(forKey: aura125PreferenceKey) as? Bool ?? true)
     }
 
     private func refreshHandlebarBluetooth() {
@@ -4150,7 +4162,8 @@ extension ReceiverViewController {
             restoreVolume: UserDefaults.standard.object(forKey: handlebarPreference("restoreVolume")) as? Bool ?? true,
             host: view,
             aura125Enabled: aura125SelectionEnabled,
-            aura125SETEnabled: aura125SelectionEnabled && UserDefaults.standard.bool(forKey: aura125SETPreferenceKey))
+            aura125SETEnabled: aura125SelectionEnabled && UserDefaults.standard.bool(forKey: aura125SETPreferenceKey),
+            aura125AutoArmed: aura125VideoReady && aura125AutoEntryEnabled)
     }
 
     private func handlebarPage() -> SettingsPageController {
@@ -4160,7 +4173,7 @@ extension ReceiverViewController {
             }
             var aura125Sections: [SettingsSection] = []
             if allowsAura125SelectionMode {
-                let enabled = savedSwitch(aura125PreferenceKey) { [weak self] _ in
+                let enabled = savedSwitch(aura125PreferenceKey, defaultValue: true) { [weak self] _ in
                     self?.refreshHandlebarBluetooth()
                     self?.reloadVisibleSettings()
                 }
@@ -4168,6 +4181,10 @@ extension ReceiverViewController {
                     .control("125 AURA 选择模式（实验）", icon: ("dpad", .systemBlue), enabled)
                 ]
                 if aura125SelectionEnabled {
+                    let autoEnter = savedSwitch(aura125AutoEntryKey, defaultValue: true) { [weak self] _ in
+                        self?.refreshHandlebarBluetooth()
+                    }
+                    rows.append(.control("连接后自动进入选择模式", icon: ("play.circle", .systemBlue), autoEnter))
                     let captureSET = savedSwitch(aura125SETPreferenceKey) { [weak self] _ in
                         self?.refreshHandlebarBluetooth()
                     }
@@ -4178,7 +4195,7 @@ extension ReceiverViewController {
                     })
                 }
                 aura125Sections.append(SettingsSection("125 AURA · 停车测试",
-                    footer: "保持仪表 Wi-Fi 与手机蓝牙音频。平时保留音量键原功能；连续按 ▲▼▲▼ 或点上面的按钮进入选择模式。▲/▼ 移动，双击▲确认、双击▼返回。可选 SET：单击确认、双击回主页、三击退出；30 秒无操作也退出。物理 BACK 仍由仪表处理。", rows))
+                    footer: "本机 CarPlay 出画且有蓝牙音频后自动进入一次，退出后不会在同一会话里自动切回。关闭自动进入可照旧按 ▲▼▲▼。▲/▼ 移动，双击▲确认、双击▼返回。可选 SET：单击确认、双击回主页、三击退出。手动或 SET 模式闲置 30 秒回音量，物理 BACK 仍由仪表处理。", rows))
                 if aura125SelectionEnabled { return aura125Sections }
             }
             let volume = savedSwitch(handlebarPreference("volume")) { [weak self] _ in self?.refreshHandlebarBluetooth() }

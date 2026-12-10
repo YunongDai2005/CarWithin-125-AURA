@@ -72,6 +72,8 @@ final class HandlebarBluetoothControl {
     private var aura125SETEnabled = false
     private weak var aura125Host: UIView?
     private var aura125 = Aura125GestureState()
+    private var aura125AutoEntry = Aura125AutoEntry()
+    private var aura125AutoArmed = false
     private let aura125Media = Aura125MediaCapture()
     private var aura125IdleWork: DispatchWorkItem?
     private var aura125MediaWork: DispatchWorkItem?
@@ -79,7 +81,8 @@ final class HandlebarBluetoothControl {
     var isAura125Selecting: Bool { aura125.selecting }
 
     func update(volume: Bool, actions: Actions, restoreVolume: Bool, host: UIView,
-                aura125Enabled: Bool = false, aura125SETEnabled: Bool = false) {
+                aura125Enabled: Bool = false, aura125SETEnabled: Bool = false,
+                aura125AutoArmed: Bool = false) {
         if self.aura125Enabled != aura125Enabled || self.aura125SETEnabled != aura125SETEnabled {
             stop()
         }
@@ -131,6 +134,8 @@ final class HandlebarBluetoothControl {
                 }
             }
         }
+        self.aura125AutoArmed = aura125Enabled && aura125AutoArmed
+        tryAura125AutoEntry()
         guard aura125Enabled ? aura125.selecting : restoreVolume else {
             clearVolumeRestore()
             return
@@ -221,6 +226,7 @@ final class HandlebarBluetoothControl {
     }
 
     func stop() {
+        aura125AutoArmed = false
         endAura125Selection()
         endSiriProbe()
         routeID = nil
@@ -261,6 +267,7 @@ final class HandlebarBluetoothControl {
             if aura125.selecting, aura125.expire(at: time) { endAura125Selection() }
             switch aura125.volume(new > old ? .up : .down, at: time) {
             case .originalVolume:
+                tryAura125AutoEntry()
                 return
             case .enter:
                 beginAura125Selection()
@@ -280,7 +287,20 @@ final class HandlebarBluetoothControl {
         else { beginAura125Selection() }
     }
 
-    private func beginAura125Selection() {
+    func resetAura125AutoEntry() {
+        aura125AutoEntry.reset()
+        aura125AutoArmed = false
+    }
+
+    private func tryAura125AutoEntry() {
+        guard aura125Enabled, !aura125.selecting, aura125Host != nil,
+              aura125AutoEntry.canEnter(armed: aura125AutoArmed,
+                                       routeReady: hasCurrentRoute && volumeObservation != nil,
+                                       volume: audio.outputVolume) else { return }
+        beginAura125Selection(automatic: true)
+    }
+
+    private func beginAura125Selection(automatic: Bool = false) {
         guard aura125Enabled, hasCurrentRoute, volumeObservation != nil, let host = aura125Host else {
             onLog?("125 手把：先连接蓝牙音频并启动本机 CarPlay")
             return
@@ -290,7 +310,9 @@ final class HandlebarBluetoothControl {
             onLog?("125 手把：请先把音量调离静音或最大，再进入选择模式")
             return
         }
-        aura125.begin(at: ProcessInfo.processInfo.systemUptime)
+        aura125AutoEntry.markEntered()
+        let staysSelected = automatic && !aura125SETEnabled
+        aura125.begin(at: ProcessInfo.processInfo.systemUptime, staysSelected: staysSelected)
         prepareVolumeRestore(host: host, moveAwayFromBoundary: false)
         if aura125SETEnabled {
             aura125Media.onPress = { [weak self] in self?.aura125MediaPressed() }
@@ -299,13 +321,16 @@ final class HandlebarBluetoothControl {
                 onLog?("125 手把：系统未允许临时使用媒体控制，仍可双击▲确认")
             }
         }
-        onLog?("125 手把：选择模式已开启，30 秒无操作退出")
+        onLog?(staysSelected ? "125 手把：已自动进入选择模式，保持到退出或断开"
+                             : "125 手把：选择模式已开启，30 秒无操作退出")
         scheduleAura125IdleCheck()
         onAura125SelectionChanged?()
     }
 
     private func scheduleAura125IdleCheck() {
         aura125IdleWork?.cancel()
+        aura125IdleWork = nil
+        guard aura125.canTimeOut else { return }
         let work = DispatchWorkItem { [weak self] in self?.endAura125Selection() }
         aura125IdleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + Aura125GestureState.idleTimeout, execute: work)

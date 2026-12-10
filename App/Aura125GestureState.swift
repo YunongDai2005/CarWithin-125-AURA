@@ -15,16 +15,22 @@ struct Aura125GestureState {
     private var idleDeadline: TimeInterval?
     private var lastMedia: TimeInterval?
     private var mediaCount = 0
-    var selecting: Bool { idleDeadline != nil }
+    private var staysSelected = false
+    private(set) var selecting = false
+    var canTimeOut: Bool { idleDeadline != nil }
 
-    mutating func begin(at time: TimeInterval) {
+    mutating func begin(at time: TimeInterval, staysSelected: Bool = false) {
         clear()
+        selecting = true
+        self.staysSelected = staysSelected
         keepAlive(at: time)
     }
 
     mutating func clear() {
         sequence.removeAll()
         idleDeadline = nil
+        selecting = false
+        staysSelected = false
         lastMedia = nil
         mediaCount = 0
     }
@@ -36,7 +42,7 @@ struct Aura125GestureState {
     }
 
     private mutating func keepAlive(at time: TimeInterval) {
-        idleDeadline = time + Self.idleTimeout
+        if !staysSelected { idleDeadline = time + Self.idleTimeout }
     }
 
     mutating func volume(_ direction: Direction, at time: TimeInterval) -> VolumeResult {
@@ -83,4 +89,17 @@ struct Aura125GestureState {
         default: return nil
         }
     }
+}
+
+/// A CarPlay session can automatically enter at most once; route changes,
+/// transient restarts and later volume events do not clear this gate.
+struct Aura125AutoEntry {
+    private(set) var entered = false
+
+    func canEnter(armed: Bool, routeReady: Bool, volume: Float) -> Bool {
+        armed && routeReady && !entered && volume > 0.01 && volume < 0.99
+    }
+
+    mutating func markEntered() { entered = true }
+    mutating func reset() { entered = false }
 }
