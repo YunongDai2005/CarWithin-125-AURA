@@ -1,0 +1,46 @@
+name: Publish verified Aura 125 build 28 prerelease
+
+on:
+  push:
+    branches: [publish-aura125-b28]
+    paths: ['.github/workflows/publish-aura125-b28.yml']
+
+jobs:
+  publish:
+    if: github.repository == 'YunongDai2005/CarWithin-125-AURA' && github.ref == 'refs/heads/publish-aura125-b28'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the approved build and release it without rebuilding
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag='v1.1.1-125aura.2'
+          source_sha='db82f1b26a81086ae34393e1f2d5805eefd0d86e'
+          artifact='CarWithin-125-AURA-adaptive-b28-unsigned'
+          ipa="$artifact.ipa"
+          tmp="$(mktemp -d)"
+          cd "$tmp"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16424876838" --jq '[.name, .workflow_run.id, .workflow_run.head_sha, .expired] | @tsv')" = "$(printf '%s\t%s\t%s\t%s' "$artifact" 48586345636 "$source_sha" false)"
+          gh run download 48586345636 --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir .
+          test "$(find . -maxdepth 1 -type f | wc -l)" -eq 2
+          test "$(stat -c%s "$ipa")" -eq 5951597
+          printf '%s  %s\n' 'e54cc2df828c3f6f0817d10a43e9e77becda7aba70cf83c0f3ced8b79a02b790' "$ipa" | sha256sum -c
+          test "$(cat SHA256SUMS.txt)" = "e54cc2df828c3f6f0817d10a43e9e77becda7aba70cf83c0f3ced8b79a02b790  $ipa"
+          cat > release.md <<'RELEASE_NOTES'
+          这是基于 [CarWithin 1.1.1](https://github.com/xmz28/CarWithin/tree/v1.1.1) 的社区测试版，面向**春风 125 AURA 高配 6.2 英寸 TFT**。不是春风或 Apple 官方版本，不更新车机固件。
+          
+          - **画面：**启动时优先使用仪表协商出的投屏尺寸；未取得有效尺寸时回退到原尺寸。不等于提高面板的物理分辨率。
+          - **手把：**出画、蓝牙音频可用且音量不在两端时，每次连接默认进入选择模式一次。单按 ▲／▼ 移动，双击 ▲ 确认，双击 ▼ 返回；可在 App 的「车把按键（实验）」退出，退出后本次连接不会自动切回。SET 默认关闭。
+          - **安装：**在 Assets 下载未签名 IPA，用自己的 iOS 签名配置安装。独立 App ID，可保留原版。不含 MFi 配件凭证，只能搭配已获授权的配件身份；安装成功不代表能连车。已通过构建及自动测试，尚未验证 125 实车，首次请停车测试。
+          
+          [使用说明](https://github.com/YunongDai2005/CarWithin-125-AURA/blob/db82f1b26a81086ae34393e1f2d5805eefd0d86e/docs/aura125-preview.md) · [对应源码](https://github.com/YunongDai2005/CarWithin-125-AURA/tree/db82f1b26a81086ae34393e1f2d5805eefd0d86e) · [AGPL-3.0 许可证](https://github.com/YunongDai2005/CarWithin-125-AURA/blob/db82f1b26a81086ae34393e1f2d5805eefd0d86e/LICENSE) · [150 AURA 手把方案参考](https://github.com/liningy123/carwithin-150aura)
+          
+          Unsigned iOS preview for the CFMOTO 125 AURA 6.2-inch TFT: adaptive projection size and automatic handlebar selection. No accessory credentials are included. Not tested on a physical bike. The IPA and its SHA-256 checksum are in Assets.
+          RELEASE_NOTES
+          gh release create "$tag" "$ipa" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$source_sha" --title '春风 125 AURA CarPlay 自适应与手把控制 | CFMOTO 125 AURA build 28' --notes-file release.md --prerelease --latest=false
