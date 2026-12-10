@@ -1,4 +1,12 @@
-# CarWithin
+# CarWithin 125 AURA
+
+**春风 125 AURA CarPlay · 6.2 英寸 TFT · 自适应投屏 · 手把按键**
+
+这是面向春风 125 AURA 高配仪表的社区分支，不是春风或 Apple 官方版本。**[下载公开测试版（构建 28）](https://github.com/YunongDai2005/CarWithin-125-AURA/releases/tag/v1.1.1-125aura.2)**，在 Assets 获取未签名 IPA 和 SHA-256 校验文件。发布页附操作说明和对应源码。
+
+本版尝试按仪表协商尺寸启动投屏，并在出画、蓝牙音频可用后默认进入手把选择模式。可保留原版并存；本包不含 MFi 配件凭证，尚未验证 125 AURA 实车。
+
+## 上游 CarWithin 说明
 
 [English](README.en.md) · **简体中文** · [官网与车型查询](https://www.carwithin.top/)
 
@@ -10,7 +18,7 @@ CarWithin 在同一台 iPhone 上启动、显示和触控本机 CarPlay。你可
 
 ## 下载与安装
 
-**CarWithin 官方下载入口：** 请从本仓库的 [GitHub Releases](https://github.com/xmz28/CarWithin/releases) 或 [项目官网](https://www.carwithin.top/#download) 下载。APK、IPA 和对应源码均以发布页附件为准。
+**CarWithin 上游官方下载入口：** 请从上游项目的 [GitHub Releases](https://github.com/xmz28/CarWithin/releases) 或 [项目官网](https://www.carwithin.top/#download) 下载。APK、IPA 和对应源码均以发布页附件为准。
 
 ### iPhone / iPad
 
