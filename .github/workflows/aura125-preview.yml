@@ -25,3 +25,45 @@ jobs:
           xcodebuild -project TDSCarKit.xcodeproj -scheme TDSCarKit \
             -configuration Release -sdk iphoneos -derivedDataPath build/aura125-ci \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Verify and package unsigned Aura 125 IPA
+        if: github.event_name == 'push' && github.ref == 'refs/heads/aura125-adaptive-canvas'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="build/aura125-ci/Build/Products/Release-iphoneos/TDSCarKit.app"
+          test -x "$app/TDSCarKit"
+          /usr/bin/file "$app/TDSCarKit" | grep -q 'arm64'
+          if find "$app" \( -iname 'private.x963' -o -iname 'certificate.p7b' -o -iname 'leaf.cer' -o -iname '*.p12' -o -iname '*.pfx' -o -iname 'embedded.mobileprovision' \) -print | grep .; then
+            echo 'Refusing to package signing or accessory identity material.'
+            exit 1
+          fi
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          mkdir -p "$stage/Payload" "$PWD/dist"
+          /usr/bin/ditto "$app" "$stage/Payload/TDSCarKit.app"
+          target="$PWD/dist/CarWithin-125-AURA-adaptive-b27-unsigned.ipa"
+          (cd "$stage" && /usr/bin/zip -qry "$target" Payload)
+          /usr/bin/unzip -tq "$target"
+          python3 - "$target" <<'PY'
+          import plistlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              app = "Payload/TDSCarKit.app/"
+              info = plistlib.loads(z.read(app + "Info.plist"))
+              assert info["CFBundleIdentifier"] == "org.yulid.carwithin.aura125"
+              assert info["CFBundleVersion"] == "27"
+              assert info["CFBundleExecutable"] == "TDSCarKit"
+              assert z.getinfo(app + "TDSCarKit").file_size > 0
+              assert any(n.startswith(app + "PlugIns/ProjectionWidget.appex/") for n in z.namelist())
+          PY
+          (cd dist && shasum -a 256 CarWithin-125-AURA-adaptive-b27-unsigned.ipa > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Save the unsigned test package
+        if: github.event_name == 'push' && github.ref == 'refs/heads/aura125-adaptive-canvas'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: CarWithin-125-AURA-adaptive-b27-unsigned
+          path: |
+            dist/CarWithin-125-AURA-adaptive-b27-unsigned.ipa
+            dist/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

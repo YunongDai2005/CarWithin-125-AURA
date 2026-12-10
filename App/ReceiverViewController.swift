@@ -4130,8 +4130,8 @@ extension ReceiverViewController {
         }
     }
 
-    private let aura125PreferenceKey = "aura125.selectionMode"
-    private let aura125SETPreferenceKey = "aura125.mediaSET"
+    private var aura125PreferenceKey: String { "aura125.selectionMode" }
+    private var aura125SETPreferenceKey: String { "aura125.mediaSET" }
 
     private var allowsAura125SelectionMode: Bool {
         outputMode == .cfmoto62 && importedVehicle == nil
